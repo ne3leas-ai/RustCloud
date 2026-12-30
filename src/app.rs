@@ -79,7 +79,7 @@ enum AppEvent {
     CloudHistoryLoaded(Vec<Track>),
     CloudPlaylistsLoaded(Vec<UserPlaylist>),
     CloudPlaylistCreated(Result<UserPlaylist, String>),
-    PlaylistTrackAdded { pl_name: String, result: Result<(), String> },
+    PlaylistTrackAdded { pl_id: u64, track_id: u64, pl_name: String, result: Result<(), String> },
     PlaylistRenamed { new_name: String, result: Result<(), String> },
     PlaylistTracksLoaded { playlist_id: u64, tracks: Vec<Track> },
     ChartsLoaded { genre: String, result: Result<Vec<Track>, String> },
@@ -1058,6 +1058,9 @@ impl RustCloudApp {
             return;
         }
         let tid = track.id;
+        if !self.data.playlists[pos].local_added_ids.contains(&tid) {
+            self.data.playlists[pos].local_added_ids.push(tid);
+        }
         self.data.playlists[pos].tracks.push(track);
         self.data.playlists[pos].track_count = self.data.playlists[pos].tracks.len();
         self.save();
@@ -1071,6 +1074,8 @@ impl RustCloudApp {
                     .await
                     .map_err(|e| e.to_string());
                 let _ = tx.send(AppEvent::PlaylistTrackAdded {
+                    pl_id,
+                    track_id: tid,
                     pl_name,
                     result: res,
                 });
@@ -1142,6 +1147,7 @@ impl RustCloudApp {
                 track_count: 0,
                 is_cloud: false,
                 is_liked: false,
+                local_added_ids: Vec::new(),
                 tracks: Vec::new(),
             });
             self.save();
@@ -1241,7 +1247,23 @@ impl RustCloudApp {
                         .filter(|p| !p.is_cloud)
                         .cloned()
                         .collect();
+                    let prev_cloud = std::mem::take(&mut self.data.playlists);
                     let mut merged = cloud_pls;
+                    for cp in &mut merged {
+                        if let Some(old) = prev_cloud.iter().find(|p| p.id == cp.id) {
+                            cp.local_added_ids = old.local_added_ids.clone();
+                            for t in &old.tracks {
+                                if cp.local_added_ids.contains(&t.id)
+                                    && !cp.tracks.iter().any(|x| x.id == t.id)
+                                {
+                                    cp.tracks.push(t.clone());
+                                }
+                            }
+                            if !cp.tracks.is_empty() {
+                                cp.track_count = cp.track_count.max(cp.tracks.len());
+                            }
+                        }
+                    }
                     for lp in locals {
                         if !merged.iter().any(|p| p.id == lp.id) {
                             merged.push(lp);
@@ -1262,10 +1284,18 @@ impl RustCloudApp {
                     }
                 },
                 AppEvent::PlaylistTrackAdded {
+                    pl_id,
+                    track_id,
                     pl_name,
                     result,
                 } => match result {
-                    Ok(()) => self.show_toast(format!("Добавлено в «{pl_name}» (SoundCloud)"), now),
+                    Ok(()) => {
+                        if let Some(pl) = self.data.playlists.iter_mut().find(|p| p.id == pl_id) {
+                            pl.local_added_ids.retain(|&id| id != track_id);
+                            self.save();
+                        }
+                        self.show_toast(format!("Добавлено в «{pl_name}» (SoundCloud)"), now);
+                    }
                     Err(e) => {
                         if e.contains("DataDome") || e.contains("антиботом") {
                             self.show_toast(
@@ -1299,8 +1329,19 @@ impl RustCloudApp {
                     }
                     self.fetch_waveforms_for(&tracks);
                     if let Some(pl) = self.data.playlists.iter_mut().find(|p| p.id == playlist_id) {
-                        pl.track_count = tracks.len();
-                        pl.tracks = tracks;
+                        let cloud_ids: std::collections::HashSet<u64> =
+                            tracks.iter().map(|t| t.id).collect();
+                        let mut merged = tracks;
+                        for t in &pl.tracks {
+                            if pl.local_added_ids.contains(&t.id)
+                                && !cloud_ids.contains(&t.id)
+                            {
+                                merged.push(t.clone());
+                            }
+                        }
+                        pl.local_added_ids.retain(|id| !cloud_ids.contains(id));
+                        pl.track_count = merged.len();
+                        pl.tracks = merged;
                         self.save();
                     }
                 }

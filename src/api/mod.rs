@@ -247,6 +247,7 @@ impl SoundCloudClient {
                 track_count: pl.track_count.unwrap_or(tracks.len()),
                 is_cloud: true,
                 is_liked: !is_mine,
+                local_added_ids: Vec::new(),
                 tracks,
             });
         }
@@ -332,6 +333,7 @@ impl SoundCloudClient {
             track_count: 0,
             is_cloud: true,
             is_liked: false,
+            local_added_ids: Vec::new(),
             tracks: Vec::new(),
         })
     }

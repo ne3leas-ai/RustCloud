@@ -127,6 +127,8 @@ pub struct UserPlaylist {
     pub is_cloud: bool,
     #[serde(default)]
     pub is_liked: bool,
+    #[serde(default)]
+    pub local_added_ids: Vec<u64>,
     pub tracks: Vec<Track>,
 }
 
