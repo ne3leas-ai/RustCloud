@@ -4318,13 +4318,62 @@ impl RustCloudApp {
             let cur_id = self.current_track.as_ref().map(|t| t.id);
             let mut pending: Option<CardAction> = None;
             let mut remove_tid: Option<u64> = None;
+            let total_w = ui.available_width().max(240.0);
+            let rm_w = 34.0;
+            let track_w = if is_mine {
+                (total_w - rm_w - 4.0).max(160.0)
+            } else {
+                total_w
+            };
 
             for (i, track) in sorted_tracks.iter().enumerate() {
                 let is_cur = cur_id == Some(track.id);
                 if is_mine {
                     ui.horizontal(|ui| {
-                        let avail = (ui.available_width() - 36.0).max(160.0);
-                        ui.allocate_ui(vec2(avail, 52.0), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.set_width(total_w);
+                        ui.allocate_ui_with_layout(
+                            vec2(track_w, 54.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.set_min_width(track_w);
+                                ui.set_max_width(track_w);
+                                let act = compact_track_row(
+                                    ui,
+                                    i,
+                                    track,
+                                    is_cur,
+                                    is_cur && snap.is_playing,
+                                    self.is_liked(track.id),
+                                    &mut self.images,
+                                );
+                                if !matches!(act, CardAction::None) {
+                                    pending = Some(act);
+                                }
+                            },
+                        );
+                        let rm = ui
+                            .add_sized(
+                                vec2(rm_w, 34.0),
+                                egui::Button::new(
+                                    RichText::new("×").size(17.0).color(pal.text_subtle),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE),
+                            )
+                            .on_hover_text("Удалить из плейлиста")
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if rm.clicked() {
+                            remove_tid = Some(track.id);
+                        }
+                    });
+                } else {
+                    ui.allocate_ui_with_layout(
+                        vec2(total_w, 54.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_min_width(total_w);
+                            ui.set_max_width(total_w);
                             let act = compact_track_row(
                                 ui,
                                 i,
@@ -4337,35 +4386,8 @@ impl RustCloudApp {
                             if !matches!(act, CardAction::None) {
                                 pending = Some(act);
                             }
-                        });
-                        let rm = ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("×").size(16.0).color(pal.text_subtle),
-                                )
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::NONE)
-                                .min_size(vec2(28.0, 28.0)),
-                            )
-                            .on_hover_text("Удалить из плейлиста")
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if rm.clicked() {
-                            remove_tid = Some(track.id);
-                        }
-                    });
-                } else {
-                    let act = compact_track_row(
-                        ui,
-                        i,
-                        track,
-                        is_cur,
-                        is_cur && snap.is_playing,
-                        self.is_liked(track.id),
-                        &mut self.images,
+                        },
                     );
-                    if !matches!(act, CardAction::None) {
-                        pending = Some(act);
-                    }
                 }
                 ui.add_space(2.0);
             }
