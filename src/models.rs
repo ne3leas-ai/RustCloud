@@ -295,6 +295,10 @@ pub struct PersistedData {
     pub playlists: Vec<UserPlaylist>,
     pub history: Vec<Track>,
     pub next_playlist_id: u64,
+    #[serde(default)]
+    pub last_track: Option<Track>,
+    #[serde(default)]
+    pub last_position_secs: f32,
 }
 
 pub fn format_ms(ms: u64) -> String {

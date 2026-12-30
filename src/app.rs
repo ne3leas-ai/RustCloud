@@ -198,6 +198,9 @@ pub struct RustCloudApp {
     last_trimmed_at: f64,
     last_playing_state: bool,
     last_theme_sig: (ThemeMode, [u8; 3], [u8; 3], u32),
+    pending_restore_seek: Option<f32>,
+    pending_restore_track_id: Option<u64>,
+    last_state_saved_at: f64,
 }
 
 impl RustCloudApp {
@@ -324,6 +327,9 @@ impl RustCloudApp {
             last_trimmed_at: 0.0,
             last_playing_state: false,
             last_theme_sig: theme_sig,
+            pending_restore_seek: None,
+            pending_restore_track_id: None,
+            last_state_saved_at: 0.0,
         };
 
         app.refresh_client_id_if_needed();
@@ -334,6 +340,14 @@ impl RustCloudApp {
             app.load_mixed();
         }
         app.load_suggested_artists();
+        if let Some(last) = app.data.last_track.clone() {
+            let saved_pos = app.data.last_position_secs.max(0.0);
+            app.current_track = Some(last.clone());
+            app.pending_restore_track_id = Some(last.id);
+            if saved_pos > 1.0 {
+                app.pending_restore_seek = Some(saved_pos);
+            }
+        }
         {
             let http = reqwest::Client::new();
             let tx = app.ev_tx.clone();
@@ -683,13 +697,26 @@ impl RustCloudApp {
     fn start_stream_download(&mut self, track: Track) {
         let tid = track.id;
         let dur_secs = (track.duration_ms as f32) / 1000.0;
+        let restore_seek = if self.pending_restore_track_id == Some(tid) {
+            self.pending_restore_track_id = None;
+            self.pending_restore_seek
+        } else {
+            self.pending_restore_track_id = None;
+            self.pending_restore_seek = None;
+            None
+        };
+        self.pending_restore_seek = restore_seek;
         self.current_track = Some(track.clone());
+        self.data.last_track = Some(track.clone());
         self.push_history(&track);
         self.ensure_lyrics_for(&track);
         self.maybe_prefetch_autoplay(&track);
 
         let started_from_cache = self.data.settings.cache_enabled && self.audio.load_cached(tid, dur_secs);
         if started_from_cache {
+            if let Some(seek_to) = self.pending_restore_seek.take() {
+                self.audio.seek(seek_to);
+            }
             self.prefetch_neighbors();
             return;
         }
@@ -1492,6 +1519,9 @@ impl RustCloudApp {
                     duration_secs,
                 } => {
                     self.audio.load_streaming(gen, track_id, stream, duration_secs, Some("mp4"));
+                    if let Some(seek_to) = self.pending_restore_seek.take() {
+                        self.audio.seek(seek_to);
+                    }
                 }
                 AppEvent::AudioBytes {
                     gen,
@@ -1500,6 +1530,9 @@ impl RustCloudApp {
                     duration_secs,
                 } => {
                     self.audio.load_bytes(gen, track_id, bytes, duration_secs);
+                    if let Some(seek_to) = self.pending_restore_seek.take() {
+                        self.audio.seek(seek_to);
+                    }
                 }
                 AppEvent::AudioError { gen, track_id, msg } => {
                     self.audio.set_error(gen, track_id, msg);
@@ -1562,7 +1595,13 @@ impl RustCloudApp {
             return;
         }
         if ctx.input(|i| i.key_pressed(Key::Space)) {
-            self.audio.toggle_pause();
+            if let Some(cur) = self.current_track.clone() {
+                if self.audio.snapshot().track_id != Some(cur.id) {
+                    self.start_stream_download(cur);
+                } else {
+                    self.audio.toggle_pause();
+                }
+            }
         }
         if ctx.input(|i| i.key_pressed(Key::ArrowRight)) {
             let snap = self.audio.snapshot();
@@ -2057,8 +2096,13 @@ impl RustCloudApp {
                 .map(|t| t.duration_ms as f32 / 1000.0)
                 .unwrap_or(0.0),
         );
+        let effective_pos = if self.current_track.as_ref().map(|t| t.id) == snap.track_id {
+            snap.position_secs
+        } else {
+            self.pending_restore_seek.unwrap_or(0.0)
+        };
         let progress = if dur_secs > 0.0 {
-            (snap.position_secs / dur_secs).clamp(0.0, 1.0)
+            (effective_pos / dur_secs).clamp(0.0, 1.0)
         } else {
             0.0
         };
@@ -2197,8 +2241,12 @@ impl RustCloudApp {
                                             self.play_prev();
                                         }
                                         if play_white_circle(ui, 36.0, snap.is_playing, snap.is_loading).clicked() {
-                                            if self.current_track.is_some() {
-                                                self.audio.toggle_pause();
+                                            if let Some(cur) = self.current_track.clone() {
+                                                if snap.track_id != Some(cur.id) {
+                                                    self.start_stream_download(cur);
+                                                } else {
+                                                    self.audio.toggle_pause();
+                                                }
                                             } else if let Some(first) = self.wave_tracks().first().cloned() {
                                                 let list = self.wave_tracks();
                                                 self.queue = list;
@@ -2255,7 +2303,7 @@ impl RustCloudApp {
                                     let shown_secs = self
                                         .scrub_preview
                                         .map(|f| f * dur_secs)
-                                        .unwrap_or(snap.position_secs);
+                                        .unwrap_or(effective_pos);
                                     ui.label(
                                         RichText::new(format_secs(shown_secs))
                                             .size(10.5)
@@ -3124,8 +3172,13 @@ impl RustCloudApp {
         }
         let snap = self.audio.snapshot();
         let dur_secs = snap.duration_secs.max(track.duration_ms as f32 / 1000.0);
+        let effective_pos = if self.current_track.as_ref().map(|t| t.id) == snap.track_id {
+            snap.position_secs
+        } else {
+            self.pending_restore_seek.unwrap_or(0.0)
+        };
         let progress = if dur_secs > 0.0 {
-            (snap.position_secs / dur_secs).clamp(0.0, 1.0)
+            (effective_pos / dur_secs).clamp(0.0, 1.0)
         } else {
             0.0
         };
@@ -5048,6 +5101,12 @@ impl eframe::App for RustCloudApp {
             | step_anim(&mut self.queue_anim, self.show_queue, dt, 6.8);
 
         let snap = self.audio.snapshot();
+        if snap.is_playing && now - self.last_state_saved_at > 10.0 {
+            self.last_state_saved_at = now;
+            self.data.last_track = self.current_track.clone();
+            self.data.last_position_secs = snap.position_secs;
+            RustCloudApp::save(self);
+        }
         if snap.ended_nonce != self.last_ended_nonce {
             self.last_ended_nonce = snap.ended_nonce;
             self.play_next(true);
@@ -5162,5 +5221,16 @@ impl eframe::App for RustCloudApp {
                 self.toast = None;
             }
         }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let snap = self.audio.snapshot();
+        self.data.last_track = self.current_track.clone();
+        self.data.last_position_secs = if self.current_track.as_ref().map(|t| t.id) == snap.track_id {
+            snap.position_secs
+        } else {
+            self.pending_restore_seek.unwrap_or(self.data.last_position_secs)
+        };
+        RustCloudApp::save(self);
     }
 }
