@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=RustCloud
+Comment=Lightweight native SoundCloud desktop client
+Exec=rustcloud
+Icon=multimedia-audio-player
+Terminal=false
+Categories=AudioVideo;Audio;Music;Player;
+StartupWMClass=rustcloud

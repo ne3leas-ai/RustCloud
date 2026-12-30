@@ -1,0 +1,66 @@
+name: Build & Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: rustcloud-windows-x64.exe
+            bin: target/x86_64-pc-windows-msvc/release/rustcloud.exe
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: rustcloud-linux-x64
+            bin: target/x86_64-unknown-linux-gnu/release/rustcloud
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux audio & windowing deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libx11-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Bundle Windows WebView2Loader & NSIS Installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem -Recurse "target\${{ matrix.target }}\release\build" -Filter "WebView2Loader.dll" | Where-Object { $_.FullName -match "x64" } | Select-Object -First 1
+          if ($dll) { Copy-Item $dll.FullName "target\release\WebView2Loader.dll" -Force }
+          New-Item -ItemType Directory -Force -Path "target\release" | Out-Null
+          Copy-Item "${{ matrix.bin }}" "target\release\rustcloud.exe" -Force
+          choco install nsis -y
+          & "C:\Program Files (x86)\NSIS\makensis.exe" installer\RustCloud.nsi
+
+      - name: Rename artifact
+        shell: bash
+        run: cp "${{ matrix.bin }}" "${{ matrix.artifact }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: RustCloud-Setup-x64
+          path: target/release/RustCloud-Setup-*-x64.exe
