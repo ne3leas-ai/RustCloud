@@ -3,6 +3,7 @@
 mod api;
 mod app;
 mod audio;
+mod discord_rpc;
 mod icon;
 mod lyrics;
 mod models;

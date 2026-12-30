@@ -157,6 +157,7 @@ pub struct RustCloudApp {
     autoplay_loading: bool,
     available_update: Option<crate::updater::UpdateInfo>,
     update_downloading: bool,
+    discord_rpc: crate::discord_rpc::DiscordRpc,
 
     // Playback queue
     queue: Vec<Track>,
@@ -294,6 +295,7 @@ impl RustCloudApp {
             autoplay_loading: false,
             available_update: None,
             update_downloading: false,
+            discord_rpc: crate::discord_rpc::DiscordRpc::new(),
             queue: Vec::new(),
             queue_index: None,
             current_track: None,
@@ -4888,6 +4890,16 @@ impl eframe::App for RustCloudApp {
             self.last_trimmed_at = now;
         }
         self.last_playing_state = snap.is_playing;
+
+        let presence = self.current_track.as_ref().map(|t| crate::discord_rpc::PresenceState {
+            title: t.title.clone(),
+            artist: t.artist.clone(),
+            position_secs: snap.position_secs,
+            duration_secs: snap.duration_secs.max(t.duration_ms as f32 / 1000.0),
+            is_playing: snap.is_playing,
+            cover_url: t.artwork_url.clone(),
+        });
+        self.discord_rpc.update(presence, now);
 
         if snap.is_playing
             || snap.is_loading
