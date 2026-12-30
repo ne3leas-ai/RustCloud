@@ -129,6 +129,8 @@ pub struct UserPlaylist {
     pub is_liked: bool,
     #[serde(default)]
     pub local_added_ids: Vec<u64>,
+    #[serde(default)]
+    pub local_removed_ids: Vec<u64>,
     pub tracks: Vec<Track>,
 }
 

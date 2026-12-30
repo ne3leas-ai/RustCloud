@@ -248,6 +248,7 @@ impl SoundCloudClient {
                 is_cloud: true,
                 is_liked: !is_mine,
                 local_added_ids: Vec::new(),
+                local_removed_ids: Vec::new(),
                 tracks,
             });
         }
@@ -334,6 +335,7 @@ impl SoundCloudClient {
             is_cloud: true,
             is_liked: false,
             local_added_ids: Vec::new(),
+            local_removed_ids: Vec::new(),
             tracks: Vec::new(),
         })
     }

@@ -1,7 +1,7 @@
 !include "MUI2.nsh"
 
 !define APP_NAME "RustCloud"
-!define APP_VERSION "0.2.2"
+!define APP_VERSION "0.2.3"
 !define APP_PUBLISHER "RustCloud"
 !define APP_EXE "rustcloud.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"

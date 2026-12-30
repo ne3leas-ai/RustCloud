@@ -1058,6 +1058,7 @@ impl RustCloudApp {
             return;
         }
         let tid = track.id;
+        self.data.playlists[pos].local_removed_ids.retain(|&id| id != tid);
         if !self.data.playlists[pos].local_added_ids.contains(&tid) {
             self.data.playlists[pos].local_added_ids.push(tid);
         }
@@ -1083,6 +1084,26 @@ impl RustCloudApp {
         } else {
             self.show_toast(format!("Добавлено в «{pl_name}»"), now);
         }
+    }
+
+    fn remove_track_from_playlist(&mut self, pl_id: u64, track_id: u64, now: f64) {
+        let Some(pos) = self.data.playlists.iter().position(|p| p.id == pl_id) else {
+            return;
+        };
+        if !self.is_own_playlist(&self.data.playlists[pos]) {
+            self.show_toast("Нельзя менять чужой плейлист", now);
+            return;
+        }
+        let pl = &mut self.data.playlists[pos];
+        pl.tracks.retain(|t| t.id != track_id);
+        pl.local_added_ids.retain(|&id| id != track_id);
+        if pl.is_cloud && !pl.local_removed_ids.contains(&track_id) {
+            pl.local_removed_ids.push(track_id);
+        }
+        pl.track_count = pl.tracks.len();
+        let pl_name = pl.name.clone();
+        self.save();
+        self.show_toast(format!("Удалено из «{pl_name}»"), now);
     }
 
     fn rename_playlist(&mut self, pl_id: u64, new_name: String, now: f64) {
@@ -1148,6 +1169,7 @@ impl RustCloudApp {
                 is_cloud: false,
                 is_liked: false,
                 local_added_ids: Vec::new(),
+                local_removed_ids: Vec::new(),
                 tracks: Vec::new(),
             });
             self.save();
@@ -1252,6 +1274,8 @@ impl RustCloudApp {
                     for cp in &mut merged {
                         if let Some(old) = prev_cloud.iter().find(|p| p.id == cp.id) {
                             cp.local_added_ids = old.local_added_ids.clone();
+                            cp.local_removed_ids = old.local_removed_ids.clone();
+                            cp.tracks.retain(|t| !cp.local_removed_ids.contains(&t.id));
                             for t in &old.tracks {
                                 if cp.local_added_ids.contains(&t.id)
                                     && !cp.tracks.iter().any(|x| x.id == t.id)
@@ -1260,7 +1284,7 @@ impl RustCloudApp {
                                 }
                             }
                             if !cp.tracks.is_empty() {
-                                cp.track_count = cp.track_count.max(cp.tracks.len());
+                                cp.track_count = cp.tracks.len();
                             }
                         }
                     }
@@ -1331,15 +1355,20 @@ impl RustCloudApp {
                     if let Some(pl) = self.data.playlists.iter_mut().find(|p| p.id == playlist_id) {
                         let cloud_ids: std::collections::HashSet<u64> =
                             tracks.iter().map(|t| t.id).collect();
-                        let mut merged = tracks;
+                        let mut merged: Vec<Track> = tracks
+                            .into_iter()
+                            .filter(|t| !pl.local_removed_ids.contains(&t.id))
+                            .collect();
                         for t in &pl.tracks {
                             if pl.local_added_ids.contains(&t.id)
                                 && !cloud_ids.contains(&t.id)
+                                && !pl.local_removed_ids.contains(&t.id)
                             {
                                 merged.push(t.clone());
                             }
                         }
                         pl.local_added_ids.retain(|id| !cloud_ids.contains(id));
+                        pl.local_removed_ids.retain(|id| cloud_ids.contains(id));
                         pl.track_count = merged.len();
                         pl.tracks = merged;
                         self.save();
@@ -4231,7 +4260,69 @@ impl RustCloudApp {
         if sorted_tracks.is_empty() {
             ui.label(RichText::new("В этом плейлисте пока нет треков.").color(pal.text_subtle));
         } else {
-            self.draw_compact_track_list(ui, &sorted_tracks, now);
+            let is_mine = self.is_own_playlist(&pl);
+            let snap = self.audio.snapshot();
+            let cur_id = self.current_track.as_ref().map(|t| t.id);
+            let mut pending: Option<CardAction> = None;
+            let mut remove_tid: Option<u64> = None;
+
+            for (i, track) in sorted_tracks.iter().enumerate() {
+                let is_cur = cur_id == Some(track.id);
+                if is_mine {
+                    ui.horizontal(|ui| {
+                        let avail = (ui.available_width() - 36.0).max(160.0);
+                        ui.allocate_ui(vec2(avail, 52.0), |ui| {
+                            let act = compact_track_row(
+                                ui,
+                                i,
+                                track,
+                                is_cur,
+                                is_cur && snap.is_playing,
+                                self.is_liked(track.id),
+                                &mut self.images,
+                            );
+                            if !matches!(act, CardAction::None) {
+                                pending = Some(act);
+                            }
+                        });
+                        let rm = ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("×").size(16.0).color(pal.text_subtle),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE)
+                                .min_size(vec2(28.0, 28.0)),
+                            )
+                            .on_hover_text("Удалить из плейлиста")
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if rm.clicked() {
+                            remove_tid = Some(track.id);
+                        }
+                    });
+                } else {
+                    let act = compact_track_row(
+                        ui,
+                        i,
+                        track,
+                        is_cur,
+                        is_cur && snap.is_playing,
+                        self.is_liked(track.id),
+                        &mut self.images,
+                    );
+                    if !matches!(act, CardAction::None) {
+                        pending = Some(act);
+                    }
+                }
+                ui.add_space(2.0);
+            }
+
+            if let Some(act) = pending {
+                self.handle_card_action(act, Some(&sorted_tracks), now);
+            }
+            if let Some(tid) = remove_tid {
+                self.remove_track_from_playlist(pl_id, tid, now);
+            }
         }
     }
 

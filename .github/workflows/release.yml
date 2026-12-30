@@ -54,10 +54,12 @@ jobs:
           & "C:\Program Files (x86)\NSIS\makensis.exe" installer\RustCloud.nsi
 
       - name: Rename artifact
+        if: runner.os == 'Linux'
         shell: bash
         run: cp "${{ matrix.bin }}" "${{ matrix.artifact }}"
 
       - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}
