@@ -114,7 +114,7 @@ pub fn discover_card(
             ui.painter().circle_filled(center, radius, accent);
             if is_current && is_loading {
                 paint_spinner(ui.painter(), center, 9.5, SC_WHITE, ui.input(|i| i.time));
-                ui.ctx().request_repaint();
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
             } else if is_current && is_playing {
                 paint_pause(ui.painter(), center, 15.0, SC_WHITE);
             } else {

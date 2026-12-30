@@ -615,6 +615,23 @@ impl SoundCloudClient {
         t.ensure_waveform_fallback();
         Ok(t)
     }
+
+    pub async fn fetch_related_tracks(&self, track_id: u64, limit: usize) -> Result<Vec<Track>> {
+        let url = format!("{SC_API_V2}/tracks/{track_id}/related?limit={limit}");
+        let page: TrackCollectionResponse = self.get_json(&url).await?;
+        let mut tracks: Vec<Track> = page
+            .collection
+            .into_iter()
+            .filter(|t| t.title.is_some())
+            .map(|t| {
+                let mut tr = raw_to_track(t);
+                tr.ensure_waveform_fallback();
+                tr
+            })
+            .collect();
+        tracks.truncate(limit);
+        Ok(tracks)
+    }
 }
 
 fn pick_transcoding(transcodings: &[Transcoding], quality: AudioQuality) -> Option<&Transcoding> {

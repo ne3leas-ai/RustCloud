@@ -90,6 +90,9 @@ enum AppEvent {
     SearchUsersLoaded(Result<Vec<Artist>, String>),
     WaveformLoaded { track_id: u64, samples: Vec<f32> },
     LyricsLoaded(LyricsData),
+    RelatedTracksLoaded(Vec<Track>),
+    UpdateAvailable(crate::updater::UpdateInfo),
+    UpdateDownloadDone(Result<std::path::PathBuf, String>),
     OAuthFlowDone(Result<String, String>),
     AudioProgress { gen: u64, track_id: u64, duration_secs: f32, progress: f32 },
     AudioStreamReady { gen: u64, track_id: u64, stream: std::sync::Arc<StreamingBuffer>, duration_secs: f32 },
@@ -151,6 +154,9 @@ pub struct RustCloudApp {
     lyrics_query_for_id: Option<u64>,
     last_lyric_idx: Option<usize>,
     show_lyrics_search: bool,
+    autoplay_loading: bool,
+    available_update: Option<crate::updater::UpdateInfo>,
+    update_downloading: bool,
 
     // Playback queue
     queue: Vec<Track>,
@@ -285,6 +291,9 @@ impl RustCloudApp {
             lyrics_query_for_id: None,
             last_lyric_idx: None,
             show_lyrics_search: false,
+            autoplay_loading: false,
+            available_update: None,
+            update_downloading: false,
             queue: Vec::new(),
             queue_index: None,
             current_track: None,
@@ -323,6 +332,15 @@ impl RustCloudApp {
             app.load_mixed();
         }
         app.load_suggested_artists();
+        {
+            let http = reqwest::Client::new();
+            let tx = app.ev_tx.clone();
+            app.rt.spawn(async move {
+                if let Ok(Some(info)) = crate::updater::check_for_update(&http).await {
+                    let _ = tx.send(AppEvent::UpdateAvailable(info));
+                }
+            });
+        }
         app
     }
 
@@ -885,6 +903,18 @@ impl RustCloudApp {
             self.wave_vel = -2.2;
             let t = self.queue[idx].clone();
             self.start_stream_download(t);
+        } else if auto && !self.autoplay_loading {
+            if let Some(last) = self.current_track.clone() {
+                self.autoplay_loading = true;
+                let api = self.api.clone();
+                let tx = self.ev_tx.clone();
+                self.toast = Some(("Подбираю похожие треки по вайбу...".to_string(), 0.0));
+                self.rt.spawn(async move {
+                    if let Ok(tracks) = api.fetch_related_tracks(last.id, 15).await {
+                        let _ = tx.send(AppEvent::RelatedTracksLoaded(tracks));
+                    }
+                });
+            }
         }
     }
 
@@ -1280,6 +1310,48 @@ impl RustCloudApp {
                     }
                     self.lyrics = Some(data);
                 }
+                AppEvent::RelatedTracksLoaded(tracks) => {
+                    self.autoplay_loading = false;
+                    let existing: std::collections::HashSet<u64> = self.queue.iter().map(|t| t.id).collect();
+                    let fresh: Vec<Track> = tracks
+                        .into_iter()
+                        .filter(|t| !existing.contains(&t.id))
+                        .collect();
+                    if !fresh.is_empty() {
+                        let next_idx = self.queue.len();
+                        let first = fresh[0].clone();
+                        self.queue.extend(fresh);
+                        self.queue_index = Some(next_idx);
+                        self.wave_idx = next_idx;
+                        self.wave_slide = 1.0;
+                        self.wave_vel = -2.2;
+                        let msg = format!("Автоволна: {}", first.title);
+                        let _ = self.ev_tx.send(AppEvent::Toast(msg));
+                        self.start_stream_download(first);
+                    }
+                }
+                AppEvent::UpdateAvailable(info) => {
+                    self.available_update = Some(info);
+                }
+                AppEvent::UpdateDownloadDone(res) => {
+                    self.update_downloading = false;
+                    match res {
+                        Ok(path) => {
+                            #[cfg(target_os = "windows")]
+                            {
+                                let _ = path;
+                                self.show_toast("Установщик запущен — перезапустите после установки", now);
+                            }
+                            #[cfg(not(target_os = "windows"))]
+                            {
+                                self.show_toast(format!("Обновление сохранено: {}", path.display()), now);
+                            }
+                        }
+                        Err(e) => {
+                            self.show_toast(format!("Ошибка обновления: {e}"), now);
+                        }
+                    }
+                }
                 AppEvent::Toast(msg) => {
                     self.show_toast(msg, now);
                 }
@@ -1517,6 +1589,38 @@ impl RustCloudApp {
                         .clicked()
                         {
                             self.show_settings = !self.show_settings;
+                        }
+
+                        if let Some(info) = self.available_update.clone() {
+                            let label = if self.update_downloading {
+                                "Загрузка...".to_string()
+                            } else {
+                                format!("Обновить {}", info.version)
+                            };
+                            let upd_btn = egui::Button::new(
+                                RichText::new(label).font(semibold_font(11.5)).color(SC_WHITE),
+                            )
+                            .fill(pal.accent)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(14))
+                            .min_size(vec2(0.0, 28.0));
+                            if ui.add_enabled(!self.update_downloading, upd_btn).clicked() {
+                                if let (Some(url), Some(name)) = (info.download_url, info.asset_name) {
+                                    self.update_downloading = true;
+                                    let http = reqwest::Client::new();
+                                    let tx = self.ev_tx.clone();
+                                    self.show_toast("Скачиваю обновление...", now);
+                                    self.rt.spawn(async move {
+                                        let res = crate::updater::download_and_launch_update(&http, &url, &name)
+                                            .await
+                                            .map_err(|e| e.to_string());
+                                        let _ = tx.send(AppEvent::UpdateDownloadDone(res));
+                                    });
+                                } else {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(&info.html_url));
+                                }
+                            }
+                            ui.add_space(6.0);
                         }
 
                         if self.data.profile.is_none() {
@@ -3149,20 +3253,29 @@ impl RustCloudApp {
                                     .map(|ai| (i as isize - ai as isize).unsigned_abs())
                                     .unwrap_or(0);
                                 let base = pal.text;
-                                let alpha = if is_active {
-                                    255
+                                let target_alpha = if is_active {
+                                    1.0_f32
                                 } else if !data.synced || dist == 1 {
-                                    168
+                                    0.66
                                 } else if dist == 2 {
-                                    108
+                                    0.42
                                 } else {
-                                    60
+                                    0.23
                                 };
+                                let anim_id = ui.id().with(("lyric_anim", track.id, i));
+                                let active_t = ui.ctx().animate_bool_with_time(anim_id, is_active, 0.24);
+                                let alpha_t = ui.ctx().animate_value_with_time(
+                                    anim_id.with("alpha"),
+                                    target_alpha,
+                                    0.26,
+                                );
+                                let font_sz = 24.0 + active_t * 6.5;
+                                let alpha = (alpha_t * 255.0).clamp(0.0, 255.0) as u8;
                                 let col = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), alpha);
                                 let resp = ui.add(
                                     egui::Label::new(
                                         RichText::new(&line.text)
-                                            .font(display_font(if is_active { 30.0 } else { 24.0 }))
+                                            .font(display_font(font_sz))
                                             .color(col),
                                     )
                                     .wrap()
@@ -3189,7 +3302,7 @@ impl RustCloudApp {
                         ui.horizontal(|ui| {
                             let (sr, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
                             paint_spinner(ui.painter(), sr.center(), 9.0, pal.accent, now);
-                            ui.ctx().request_repaint();
+                            ui.ctx().request_repaint_after(Duration::from_millis(33));
                             ui.label(
                                 RichText::new("Ищу текст...")
                                     .font(semibold_font(19.0))
@@ -4793,10 +4906,12 @@ impl eframe::App for RustCloudApp {
                     || any_ui_anim
                 {
                     16
+                } else if snap.is_playing && matches!(self.view, AppView::Lyrics | AppView::Wave) {
+                    50
                 } else if snap.is_playing {
-                    45
+                    120
                 } else {
-                    100
+                    150
                 },
             ));
         }

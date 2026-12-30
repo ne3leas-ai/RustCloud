@@ -9,6 +9,7 @@ mod models;
 mod platform;
 mod storage;
 mod ui;
+mod updater;
 mod webview_login;
 
 use std::sync::Arc;

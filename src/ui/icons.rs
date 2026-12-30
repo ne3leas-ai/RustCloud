@@ -73,7 +73,7 @@ pub fn play_white_circle(
 
         if is_loading {
             paint_spinner(ui.painter(), center, radius * 0.42, fg, ui.input(|i| i.time));
-            ui.ctx().request_repaint();
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
         } else if is_playing {
             paint_pause(ui.painter(), center, size * 0.34, fg);
         } else {
@@ -103,7 +103,7 @@ pub fn play_circle_button(
 
         if is_loading {
             paint_spinner(ui.painter(), center, radius * 0.46, SC_WHITE, ui.input(|i| i.time));
-            ui.ctx().request_repaint();
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
         } else if is_playing {
             paint_pause(ui.painter(), center, size * 0.36, SC_WHITE);
         } else {
