@@ -90,7 +90,7 @@ enum AppEvent {
     SearchUsersLoaded(Result<Vec<Artist>, String>),
     WaveformLoaded { track_id: u64, samples: Vec<f32> },
     LyricsLoaded(LyricsData),
-    RelatedTracksLoaded(Vec<Track>),
+    RelatedTracksLoaded { tracks: Vec<Track>, play_now: bool },
     UpdateAvailable(crate::updater::UpdateInfo),
     UpdateDownloadDone(Result<std::path::PathBuf, String>),
     OAuthFlowDone(Result<String, String>),
@@ -686,6 +686,7 @@ impl RustCloudApp {
         self.current_track = Some(track.clone());
         self.push_history(&track);
         self.ensure_lyrics_for(&track);
+        self.maybe_prefetch_autoplay(&track);
 
         let started_from_cache = self.data.settings.cache_enabled && self.audio.load_cached(tid, dur_secs);
         if started_from_cache {
@@ -865,6 +866,41 @@ impl RustCloudApp {
         }
     }
 
+    fn maybe_prefetch_autoplay(&mut self, track: &Track) {
+        if self.data.settings.repeat != RepeatMode::Off || self.autoplay_loading || self.queue.is_empty() {
+            return;
+        }
+        let near_end = self
+            .queue_index
+            .map(|idx| idx + 1 >= self.queue.len())
+            .unwrap_or(false);
+        if near_end {
+            self.request_autoplay(track.clone(), false);
+        }
+    }
+
+    fn request_autoplay(&mut self, seed: Track, play_now: bool) {
+        if self.autoplay_loading {
+            return;
+        }
+        self.autoplay_loading = true;
+        if play_now {
+            let _ = self.ev_tx.send(AppEvent::Toast(
+                "Подбираю похожие треки по вайбу...".to_string(),
+            ));
+        }
+        let api = self.api.clone();
+        let tx = self.ev_tx.clone();
+        let artist_fallback = seed.artist.clone();
+        self.rt.spawn(async move {
+            let mut tracks = api.fetch_related_tracks(seed.id, 15).await.unwrap_or_default();
+            if tracks.is_empty() && !artist_fallback.trim().is_empty() {
+                tracks = api.search_tracks(&artist_fallback, 15).await.unwrap_or_default();
+            }
+            let _ = tx.send(AppEvent::RelatedTracksLoaded { tracks, play_now });
+        });
+    }
+
     fn play_next(&mut self, auto: bool) {
         if self.queue.is_empty() {
             let wt = self.wave_tracks();
@@ -893,7 +929,7 @@ impl RustCloudApp {
         } else {
             match self.queue_index {
                 Some(idx) if idx + 1 < self.queue.len() => Some(idx + 1),
-                _ if self.data.settings.repeat == RepeatMode::All || !auto => Some(0),
+                _ if self.data.settings.repeat == RepeatMode::All => Some(0),
                 _ => None,
             }
         };
@@ -905,18 +941,8 @@ impl RustCloudApp {
             self.wave_vel = -2.2;
             let t = self.queue[idx].clone();
             self.start_stream_download(t);
-        } else if auto && !self.autoplay_loading {
-            if let Some(last) = self.current_track.clone() {
-                self.autoplay_loading = true;
-                let api = self.api.clone();
-                let tx = self.ev_tx.clone();
-                self.toast = Some(("Подбираю похожие треки по вайбу...".to_string(), 0.0));
-                self.rt.spawn(async move {
-                    if let Ok(tracks) = api.fetch_related_tracks(last.id, 15).await {
-                        let _ = tx.send(AppEvent::RelatedTracksLoaded(tracks));
-                    }
-                });
-            }
+        } else if let Some(last) = self.current_track.clone() {
+            self.request_autoplay(last, true);
         }
     }
 
@@ -1240,14 +1266,32 @@ impl RustCloudApp {
                     result,
                 } => match result {
                     Ok(()) => self.show_toast(format!("Добавлено в «{pl_name}» (SoundCloud)"), now),
-                    Err(e) => self.show_toast(format!("Ошибка синхронизации: {e}"), now),
+                    Err(e) => {
+                        if e.contains("DataDome") || e.contains("антиботом") {
+                            self.show_toast(
+                                format!("Сохранено локально в «{pl_name}» — SoundCloud закрыл правку антиботом"),
+                                now,
+                            );
+                        } else {
+                            self.show_toast(format!("Сохранено локально (ошибка SoundCloud: {e})"), now);
+                        }
+                    }
                 },
                 AppEvent::PlaylistRenamed {
                     new_name,
                     result,
                 } => match result {
                     Ok(()) => self.show_toast(format!("Переименован в «{new_name}»"), now),
-                    Err(e) => self.show_toast(format!("Ошибка переименования: {e}"), now),
+                    Err(e) => {
+                        if e.contains("DataDome") || e.contains("антиботом") {
+                            self.show_toast(
+                                format!("Переименован локально в «{new_name}» — SoundCloud закрыл правку антиботом"),
+                                now,
+                            );
+                        } else {
+                            self.show_toast(format!("Ошибка переименования: {e}"), now);
+                        }
+                    }
                 },
                 AppEvent::PlaylistTracksLoaded { playlist_id, tracks } => {
                     if self.playlist_loading_id == Some(playlist_id) {
@@ -1312,7 +1356,7 @@ impl RustCloudApp {
                     }
                     self.lyrics = Some(data);
                 }
-                AppEvent::RelatedTracksLoaded(tracks) => {
+                AppEvent::RelatedTracksLoaded { tracks, play_now } => {
                     self.autoplay_loading = false;
                     let existing: std::collections::HashSet<u64> = self.queue.iter().map(|t| t.id).collect();
                     let fresh: Vec<Track> = tracks
@@ -1322,14 +1366,20 @@ impl RustCloudApp {
                     if !fresh.is_empty() {
                         let next_idx = self.queue.len();
                         let first = fresh[0].clone();
+                        self.fetch_waveforms_for(&fresh);
                         self.queue.extend(fresh);
-                        self.queue_index = Some(next_idx);
-                        self.wave_idx = next_idx;
-                        self.wave_slide = 1.0;
-                        self.wave_vel = -2.2;
-                        let msg = format!("Автоволна: {}", first.title);
-                        let _ = self.ev_tx.send(AppEvent::Toast(msg));
-                        self.start_stream_download(first);
+                        if play_now {
+                            self.queue_index = Some(next_idx);
+                            self.wave_idx = next_idx;
+                            self.wave_slide = 1.0;
+                            self.wave_vel = -2.2;
+                            self.show_toast(format!("Автоволна: {}", first.title), now);
+                            self.start_stream_download(first);
+                        } else {
+                            self.prefetch_neighbors();
+                        }
+                    } else if play_now {
+                        self.show_toast("Похожие треки не найдены", now);
                     }
                 }
                 AppEvent::UpdateAvailable(info) => {

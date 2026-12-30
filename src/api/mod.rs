@@ -360,14 +360,24 @@ impl SoundCloudClient {
                 "tracks": ids
             }
         });
-        self.http
+        let resp = self
+            .http
             .put(&put_url)
             .header(AUTHORIZATION, auth)
             .json(&body)
             .send()
-            .await?
-            .error_for_status()
-            .context("SoundCloud отклонил добавление трека в плейлист")?;
+            .await?;
+        if !resp.status().is_success() {
+            if resp.status().as_u16() == 403 && resp.headers().contains_key("x-datadome") {
+                return Err(anyhow!(
+                    "SoundCloud закрыл правку плейлистов антиботом (DataDome)"
+                ));
+            }
+            return Err(anyhow!(
+                "SoundCloud отклонил добавление трека (HTTP {})",
+                resp.status()
+            ));
+        }
         Ok(())
     }
 
@@ -383,14 +393,24 @@ impl SoundCloudClient {
                 "title": new_title
             }
         });
-        self.http
+        let resp = self
+            .http
             .put(&put_url)
             .header(AUTHORIZATION, auth)
             .json(&body)
             .send()
-            .await?
-            .error_for_status()
-            .context("SoundCloud отклонил переименование плейлиста")?;
+            .await?;
+        if !resp.status().is_success() {
+            if resp.status().as_u16() == 403 && resp.headers().contains_key("x-datadome") {
+                return Err(anyhow!(
+                    "SoundCloud закрыл правку плейлистов антиботом (DataDome)"
+                ));
+            }
+            return Err(anyhow!(
+                "SoundCloud отклонил переименование (HTTP {})",
+                resp.status()
+            ));
+        }
         Ok(())
     }
 
@@ -618,19 +638,26 @@ impl SoundCloudClient {
 
     pub async fn fetch_related_tracks(&self, track_id: u64, limit: usize) -> Result<Vec<Track>> {
         let url = format!("{SC_API_V2}/tracks/{track_id}/related?limit={limit}");
-        let page: TrackCollectionResponse = self.get_json(&url).await?;
-        let mut tracks: Vec<Track> = page
-            .collection
-            .into_iter()
-            .filter(|t| t.title.is_some())
-            .map(|t| {
-                let mut tr = raw_to_track(t);
-                tr.ensure_waveform_fallback();
-                tr
-            })
-            .collect();
-        tracks.truncate(limit);
-        Ok(tracks)
+        match self.get_json::<TrackCollectionResponse>(&url).await {
+            Ok(page) => {
+                let mut tracks: Vec<Track> = page
+                    .collection
+                    .into_iter()
+                    .filter(|t| t.title.is_some())
+                    .map(|t| {
+                        let mut tr = raw_to_track(t);
+                        tr.ensure_waveform_fallback();
+                        tr
+                    })
+                    .collect();
+                tracks.truncate(limit);
+                Ok(tracks)
+            }
+            Err(e) => {
+                log::warn!("fetch_related_tracks({track_id}) failed: {e}");
+                Err(e)
+            }
+        }
     }
 }
 
