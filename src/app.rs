@@ -5174,21 +5174,24 @@ impl eframe::App for RustCloudApp {
             || self.view_fade < 0.995
             || any_ui_anim
         {
-            ctx.request_repaint_after(Duration::from_millis(
-                if self.wave_slide.abs() > 0.001
-                    || self.ambient.is_transitioning()
-                    || self.view_fade < 0.995
-                    || any_ui_anim
-                {
-                    16
-                } else if snap.is_playing && matches!(self.view, AppView::Lyrics | AppView::Wave) {
-                    50
-                } else if snap.is_playing {
-                    120
-                } else {
-                    150
-                },
-            ));
+            let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+            let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+            let ms = if self.wave_slide.abs() > 0.001
+                || self.ambient.is_transitioning()
+                || self.view_fade < 0.995
+                || any_ui_anim
+            {
+                16
+            } else if minimized || !focused {
+                500
+            } else if snap.is_playing && matches!(self.view, AppView::Lyrics | AppView::Wave) {
+                60
+            } else if snap.is_playing {
+                150
+            } else {
+                200
+            };
+            ctx.request_repaint_after(Duration::from_millis(ms));
         }
 
         self.draw_topbar(ctx, pal, now);

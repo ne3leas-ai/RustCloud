@@ -280,7 +280,7 @@ fn run_audio_thread(
             }
         }
 
-        let cmd_opt = match rx.recv_timeout(Duration::from_millis(20)) {
+        let cmd_opt = match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(cmd) => Some(cmd),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,

@@ -233,8 +233,8 @@ impl AmbientRenderer {
         // Delicate flowing harmonic ribbons (just like soundcloud_mod's My Wave hero!)
         if show_ribbons {
             let phase = if playing { time * 0.7 } else { 0.4 };
-            let lines = 18usize;
-            let samples = 48usize;
+            let lines = 10usize;
+            let samples = 28usize;
             let w = rect.width();
             let h = rect.height();
             for i in 0..lines {
